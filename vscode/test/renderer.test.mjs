@@ -3,7 +3,9 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { PNG } from 'pngjs';
-import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { Renderer } from '../src/renderer.cjs';
 
 class FakeWorker extends EventEmitter {
@@ -28,6 +30,24 @@ test('one native VM serializes jobs and recovers after timeout by terminating th
   workers[1].emit('message', { result: 'fresh' });
   assert.equal(await second, 'fresh');
   await r.dispose();
+});
+
+test('each queued render sends only its own Markdown directory to the worker', async () => {
+  const worker = new FakeWorker();
+  const r = new Renderer({ startWorker: () => worker });
+  const firstDirectory = resolve('first');
+  const secondDirectory = resolve('second');
+  const source = 'A(./img/card.png): Local PNG';
+  try {
+    const jobs = [r.render(source, undefined, firstDirectory), r.render(source, undefined, secondDirectory), r.render(source)];
+    for (let i = 0; i < jobs.length; i++) worker.emit('message', { result: true });
+    await Promise.all(jobs);
+    assert.deepEqual(worker.requests, [
+      { source, documentDirectory: firstDirectory },
+      { source, documentDirectory: secondDirectory },
+      { source, documentDirectory: undefined },
+    ]);
+  } finally { await r.dispose(); }
 });
 
 test('abort cancels queued work, terminates active work, and disposal rejects new jobs', async () => {
@@ -99,4 +119,33 @@ test('local SDK preview Worker renders local duplicate names and recovers from r
       const example = await readFile(new URL('../examples/repeated-names.textgraph', import.meta.url), 'utf8');
       assert.equal((await r.render(example)).success, true);
     } finally { await r.dispose(); }
+  });
+
+test('local SDK worker keeps PNG resolution scoped to the current job',
+  { skip: !process.env.DRAWMOTIVE_TEXTGRAPH_RUNTIME, timeout: 60000 }, async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'textgraph-preview-images-'));
+    const r = new Renderer({ startWorker: () => new Worker(new URL('../src/render-worker.mjs', import.meta.url)), timeoutMs: 8000 });
+    const source = 'A(./img/card.png): Local PNG';
+    try {
+      const firstDirectory = join(directory, 'first');
+      const secondDirectory = join(directory, 'second');
+      await mkdir(join(firstDirectory, 'img'), { recursive: true });
+      await mkdir(secondDirectory);
+      const card = new PNG({ width: 4, height: 4 });
+      for (let offset = 0; offset < card.data.length; offset += 4) card.data.set([232, 59, 136, 255], offset);
+      await writeFile(join(firstDirectory, 'img/card.png'), PNG.sync.write(card));
+
+      const rendered = await r.render(source, undefined, firstDirectory);
+      assert.equal(rendered.success, true, JSON.stringify(rendered.diagnostics));
+      const missing = await r.render(source, undefined, secondDirectory);
+      assert.equal(missing.success, false);
+      assert.match(missing.diagnostics[0].message, /card\.png/);
+      const withoutDocument = await r.render(source);
+      assert.equal(withoutDocument.success, false);
+      assert.match(withoutDocument.diagnostics[0].message, /directory/i);
+      assert.equal(withoutDocument.diagnostics[0].location.line, 0);
+    } finally {
+      await r.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
   });

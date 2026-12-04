@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import { Preview } from '../src/preview.cjs';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 80));
+const fileDocument = path => ({ scheme: 'file', fsPath: path, toString: () => pathToFileURL(path).href });
 const fence = source => '```textgraph\n' + source + '\n```\n';
 function setup(options = {}) {
   const jobs = [];
   let refreshes = 0, disposed = false;
   const renderer = {
-    render(source, signal) { return new Promise((resolve, reject) => jobs.push({ source, signal, resolve, reject })); },
+    render(source, signal, documentDirectory) {
+      return new Promise((resolve, reject) => jobs.push({ source, signal, documentDirectory, resolve, reject }));
+    },
     async dispose() { disposed = true; },
   };
   const preview = new Preview({ renderer, refresh: () => refreshes++, isTrusted: () => true, ...options });
@@ -66,6 +71,35 @@ test('documents are independent and removing fences cancels their outstanding re
   await s.preview.dispose();
 });
 
+test('a trusted nested Markdown file grants its own directory to each render job', async () => {
+  const s = setup();
+  const source = fence('A(./img/card.png): Local PNG');
+  const first = resolve('workspace', 'nested docs');
+  const second = resolve('workspace', 'other docs');
+  s.render(source, fileDocument(resolve(first, 'first.md')));
+  s.render(source, fileDocument(resolve(second, 'second.md')));
+  s.render(source, { scheme: 'untitled', toString: () => 'untitled:Untitled-1' });
+  assert.deepEqual(s.jobs.map(job => job.documentDirectory), [first, second, undefined]);
+  await s.preview.dispose();
+});
+
+test('a shared diagnostic shows its Markdown position in each fence', async () => {
+  const s = setup();
+  const source = 'A\nB(./img/missing.png): Local PNG';
+  const markdown = '# Heading\n\n' + fence(source) + '\n> ' + fence(source).trimEnd().replaceAll('\n', '\n> ') + '\n';
+  s.render(markdown);
+  assert.equal(s.jobs.length, 1);
+  s.jobs[0].resolve({
+    success: false,
+    diagnostics: [{ code: 'PNG', message: 'File missing', location: { line: 1, column: 0 } }],
+  });
+  await tick();
+  const html = s.render(markdown);
+  assert.match(html, /Line 5, column 1: PNG: File missing/);
+  assert.match(html, /Line 10, column 3: PNG: File missing/);
+  await s.preview.dispose();
+});
+
 test('SDK diagnostics and unexpected runtime errors remain escaped and recover after edit', async () => {
   const s = setup();
   const source = '<script>boom</script> ->';
@@ -91,10 +125,15 @@ test('SDK diagnostics and unexpected runtime errors remain escaped and recover a
 test('untrusted workspace never calls the SDK, and trust grant enables rendering', async () => {
   let trusted = false;
   const s = setup({ isTrusted: () => trusted });
-  assert.match(s.render(fence('A -> {}')), /data-state="untrusted"/);
+  const document = fileDocument(resolve('workspace', 'nested', 'preview.md'));
+  const source = fence('A(./img/card.png): Local PNG');
+  const restricted = s.render(source, document);
+  assert.match(restricted, /data-state="untrusted"/);
+  assert.match(restricted, /Workspace Trust/);
+  assert.match(restricted, /A\(\.\/img\/card\.png\)/);
   assert.equal(s.jobs.length, 0);
   trusted = true;
-  assert.match(s.render(fence('A -> B')), /data-state="loading"/);
+  assert.match(s.render(source, document), /data-state="loading"/);
   assert.equal(s.jobs.length, 1);
   await s.preview.dispose();
 });

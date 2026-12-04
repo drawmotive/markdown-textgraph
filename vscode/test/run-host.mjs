@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath } from '@vscode/test-electron';
+import { PNG } from 'pngjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const capture = process.argv.includes('--capture');
@@ -31,7 +32,7 @@ for (const mode of modes) {
   await mkdir(workspace, { recursive: true });
   await mkdir(runtime, { mode: 0o700 });
   await copyFile(path.join(root, capture ? 'examples/online-order.md' : 'test/host/preview.md'), path.join(workspace, capture ? 'online-order.md' : 'preview.md'));
-  if (!capture) await writeFile(path.join(workspace, 'ordinary.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
+  if (!capture) await preparePreviewImages(workspace);
   await writeFile(path.join(userData, 'User/settings.json'), JSON.stringify({
     'security.workspace.trust.enabled': mode === 'untrusted',
     'security.workspace.trust.startupPrompt': 'never',
@@ -89,6 +90,20 @@ for (const mode of modes) {
   if (capture) assert.equal(result.checks.length, 1, 'Capture driver must verify the canonical example');
 }
 console.log(`VSIX Markdown Preview checks passed. Evidence: ${artifactRoot}`);
+
+async function preparePreviewImages(workspace) {
+  await writeFile(path.join(workspace, 'ordinary.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
+  const nested = path.join(workspace, 'nested docs');
+  await mkdir(path.join(nested, 'img'), { recursive: true });
+  await copyFile(path.join(root, 'test/host/local-png.md'), path.join(nested, 'local-png.md'));
+  const card = new PNG({ width: 32, height: 32 });
+  for (let y = 0; y < card.height; y++) {
+    for (let x = 0; x < card.width; x++) {
+      card.data.set(x > y ? [232, 59, 136, 255] : [255, 238, 172, 255], (y * card.width + x) * 4);
+    }
+  }
+  await writeFile(path.join(nested, 'img/card.png'), PNG.sync.write(card));
+}
 
 async function freePort() {
   const server = createServer();

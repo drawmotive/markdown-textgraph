@@ -1,8 +1,20 @@
 const { createHash } = require('node:crypto');
+const { dirname } = require('node:path');
 
 const installed = Symbol('textgraph.preview');
+const documentColumns = Symbol('textgraph.documentColumns');
+const isTextGraphFence = token => token.info.trim().split(/\s/, 1)[0] === 'textgraph';
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const sourceFigure = (state, source, message) => `<figure class="textgraph-preview" data-state="${state}"><pre><code>${escapeHtml(source)}</code></pre><figcaption>${escapeHtml(message)}</figcaption></figure>\n`;
+
+function formatDiagnostic({ code, message, location }, token) {
+  const detail = `${code}: ${message}`;
+  if (!location || !token.map) return detail;
+  const line = token.map[0] + location.line + 2;
+  const offset = token[documentColumns]?.[location.line];
+  const column = offset === undefined ? '' : `, column ${offset + location.column + 1}`;
+  return `Line ${line}${column}: ${detail}`;
+}
 
 /** Adapts synchronous Markdown rendering to asynchronous native results. A
  * document render owns exactly the sources it saw; completion only invalidates
@@ -23,17 +35,30 @@ class Preview {
     const originalFence = md.renderer.rules.fence;
     const contexts = [];
     const session = this;
+    md.core.ruler.push('textgraph_document_positions', state => {
+      let lines;
+      for (const token of state.tokens) {
+        if (token.type !== 'fence' || !isTextGraphFence(token) || !token.map) continue;
+        lines ??= state.src.split('\n');
+        // Cache removed Markdown prefixes on each token, where the source is available.
+        token[documentColumns] = token.content.split('\n').map((line, index) => {
+          const original = lines[token.map[0] + 1 + index];
+          return original?.endsWith(line) ? original.length - line.length : undefined;
+        });
+      }
+    });
     // VS Code caches parsed tokens. Capture at renderer.render, not a parser
     // core rule, so each preview refresh still reconciles document ownership.
     md.renderer.render = function (tokens, options, env = {}) {
-      const key = env.currentDocument?.toString() ?? '<markdown-string>';
+      const currentDocument = env.currentDocument;
+      const key = currentDocument?.toString() ?? '<markdown-string>';
       let document = session.documents.get(key);
       if (!document) {
         document = { entries: new Map() };
         session.documents.set(key, document);
       }
       document.lastUsed = session.now();
-      const context = { document, seen: new Set() };
+      const context = { currentDocument, document, seen: new Set() };
       contexts.push(context);
       try { return originalRender.call(this, tokens, options, env); }
       finally {
@@ -47,18 +72,20 @@ class Preview {
     md.renderer.rules.fence = function (tokens, index, options, env, self) {
       const token = tokens[index];
       const context = contexts.at(-1);
-      if (!context || token.info.trim().split(/\s/, 1)[0] !== 'textgraph') {
+      if (!context || !isTextGraphFence(token)) {
         return originalFence.call(this, tokens, index, options, env, self);
       }
-      // Restricted Mode never parses source in the SDK or starts a native VM.
-      if (!session.isTrusted()) return sourceFigure('untrusted', token.content, 'Trust this workspace to render TextGraph diagrams.');
+      // Restricted Mode never starts a render job or resolves local images.
+      if (!session.isTrusted()) return sourceFigure('untrusted', token.content, 'Use Workspace Trust to enable TextGraph rendering and local PNG images.');
       if (session.disposed) return sourceFigure('error', token.content, 'TextGraph preview is closed.');
-      return session.figure(context, token.content, token.map?.[0]);
+      return session.figure(context, token);
     };
     return md;
   }
 
-  figure({ document, seen }, source, line) {
+  figure({ currentDocument, document, seen }, token) {
+    const source = token.content;
+    const line = token.map?.[0];
     seen.add(source);
     let entry = document.entries.get(source);
     if (!entry) {
@@ -66,13 +93,15 @@ class Preview {
       document.entries.set(source, entry);
       // Bound individual Markdown input independently of its grammar. The SDK
       // is the only TextGraph parser; no source is rewritten or pre-parsed.
+      const documentDirectory = currentDocument?.scheme === 'file' ? dirname(currentDocument.fsPath) : undefined;
       const work = Buffer.byteLength(source) > 65536
         ? Promise.reject(new Error('TextGraph diagram exceeds the 64 KiB preview input limit.'))
-        : this.renderer.render(source, entry.abort.signal);
+        : this.renderer.render(source, entry.abort.signal, documentDirectory);
       work.then(result => {
         if (!result.success) {
           entry.state = 'error';
-          entry.message = (result.diagnostics ?? []).map(d => `${d.code}: ${d.message}`).join('\n') || 'TextGraph rendering failed.';
+          entry.diagnostics = result.diagnostics;
+          entry.message = 'TextGraph rendering failed.';
         } else {
           entry.state = 'ready';
           entry.png = result.png;
@@ -90,7 +119,8 @@ class Preview {
       // scripts, temporary files, remote requests, or private resource API.
       return `<figure${marker} data-state="ready" data-source="${createHash('sha256').update(source).digest('hex')}"><img src="data:image/png;base64,${escapeHtml(entry.png)}" alt="TextGraph diagram"${dimensions}></figure>\n`;
     }
-    return sourceFigure(entry.state, source, entry.message ?? 'Rendering TextGraph…').replace(' class="textgraph-preview"', marker);
+    const message = entry.diagnostics?.map(item => formatDiagnostic(item, token)).join('\n') || entry.message || 'Rendering TextGraph…';
+    return sourceFigure(entry.state, source, message).replace(' class="textgraph-preview"', marker);
   }
 
   scheduleRefresh() {

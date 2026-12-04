@@ -13,10 +13,10 @@ class Renderer {
     this.terminations = new Set();
   }
 
-  render(source, signal) {
+  render(source, signal, documentDirectory) {
     return new Promise((resolve, reject) => {
       if (this.disposed || signal?.aborted) { reject(new Error('TextGraph rendering cancelled')); return; }
-      const job = { source, resolve, reject, signal };
+      const job = { source, documentDirectory, resolve, reject, signal };
       job.abort = () => {
         if (this.active === job) this.finish(new Error('TextGraph rendering cancelled'), undefined, true);
         else {
@@ -82,7 +82,7 @@ class Renderer {
         });
       }
       this.deadline = setTimeout(() => this.finish(Object.assign(new Error('TextGraph rendering exceeded 15 seconds. The renderer was stopped. Edit the diagram to try again.'), { code: 'TG_RENDER_TIMEOUT' }), undefined, true), this.timeoutMs);
-      this.worker.postMessage({ source: this.active.source });
+      this.worker.postMessage({ source: this.active.source, documentDirectory: this.active.documentDirectory });
     } catch (error) { this.finish(error, undefined, true); }
   }
 

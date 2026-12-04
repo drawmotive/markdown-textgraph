@@ -156,6 +156,8 @@ exports.run = async function run() {
     evidence.checks.push('closing and reopening Markdown Preview remains functional');
     await verifySourceHighlighting(preview.page(), artifacts);
     evidence.checks.push('recognized styles and valid and invalid TextGraph arrows are colored in Markdown source');
+    // shortcut: the trusted PNG fixture runs only for development VSIXes, enable it for release VSIXes after upgrading the pinned SDK.
+    if (!expectedTrust || extension.packageJSON.private) await verifyLocalPng(browser, expectedTrust, artifacts, evidence);
     await fs.writeFile(path.join(artifacts, 'result.json'), JSON.stringify(evidence, null, 2));
     console.log('Verified installed VSIX: ' + JSON.stringify(evidence));
   } catch (error) {
@@ -172,6 +174,44 @@ exports.run = async function run() {
     await browser?.close();
   }
 };
+
+async function verifyLocalPng(browser, trusted, artifacts, evidence) {
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  const uri = vscode.Uri.file(path.join(process.env.TEXTGRAPH_TEST_WORKSPACE, 'nested docs', 'local-png.md'));
+  const document = await vscode.workspace.openTextDocument(uri);
+  const source = document.getText();
+  await vscode.window.showTextDocument(document);
+  await vscode.commands.executeCommand('markdown.showPreviewToSide', uri);
+  let frame = await findPreview(browser);
+  frame = await waitFor(frame, () => document.querySelector('h1')?.textContent === 'Local PNG in TextGraph', 'nested Markdown preview');
+  if (!trusted) {
+    frame = await waitFor(frame, () => document.querySelector('.textgraph-preview')?.dataset.state === 'untrusted', 'restricted local PNG source');
+    const diagram = frame.locator('.textgraph-preview');
+    assert.match(await diagram.textContent(), /A\(\.\/img\/card\.png\)/);
+    assert.match(await diagram.locator('figcaption').textContent(), /Workspace Trust/);
+    assert.equal(await diagram.locator('img').count(), 0);
+    evidence.checks.push('Restricted Mode shows the local PNG declaration and trust notice without rendering');
+    return;
+  }
+  frame = await waitFor(frame, () => {
+    const image = document.querySelector('.textgraph-preview[data-state="ready"] img');
+    return image?.complete && image.naturalWidth > 0;
+  }, 'document-relative PNG diagram', 90000);
+  const [dataUrl] = await getImages(frame);
+  const { data } = PNG.sync.read(Buffer.from(dataUrl.split(',')[1], 'base64'));
+  const hasCardColor = data.some((red, index) => index % 4 === 0 && red === 232 && data[index + 1] === 59 && data[index + 2] === 136);
+  assert.ok(hasCardColor, 'The rendered diagram must include the nested PNG pixels');
+  await frame.page().screenshot({ path: path.join(artifacts, 'local-png-preview.png') });
+  evidence.checks.push('trusted Markdown in a subdirectory renders the PNG relative to the document');
+
+  await replaceText(document, source.replace('card.png', 'missing.png'));
+  frame = await waitFor(frame, () => document.querySelector('.textgraph-preview')?.dataset.state === 'error', 'missing PNG diagnostic');
+  const diagnostic = await frame.locator('.textgraph-preview figcaption').textContent();
+  assert.match(diagnostic, /Line 4, column 1: .*missing\.png/);
+  evidence.localPngDiagnostic = diagnostic;
+  evidence.checks.push('missing local PNG reports the declaration position in the Markdown document');
+  await replaceText(document, source);
+}
 
 async function verifyOrdinaryMarkdown(frame) {
   assert.equal(await frame.locator('h1').textContent(), 'Ordinary Markdown survives');

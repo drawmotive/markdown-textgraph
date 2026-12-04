@@ -60,7 +60,13 @@ Independent of the DrawMotive drawing editor. Uses public `@drawmotive/textgraph
 
 ## Errors and limits
 
-SDK syntax diagnostics appear beside the source. Editing triggers a new render.
+SDK syntax diagnostics appear beside the source with their Markdown locations. Editing triggers a new render.
+
+Development VSIX builds with the local PNG renderer support declarations such as
+`A(./img/card.png): Card` in a local Markdown file in a trusted workspace. The path is
+relative to the Markdown file. Missing or invalid PNGs produce a diagnostic at
+the declaration.
+
 Connections inside a group introduce local nodes, and repeated short references
 in that group reuse them. The same name in different groups creates different
 nodes. Root short references and decorations resolve only when the name is

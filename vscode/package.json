@@ -44,7 +44,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "TextGraph source is shown as code until the workspace is trusted; the native renderer is not started."
+      "description": "Restricted Mode shows TextGraph source without starting the native renderer or reading local PNG files."
     },
     "virtualWorkspaces": {
       "supported": true

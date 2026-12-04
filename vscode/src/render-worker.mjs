@@ -1,12 +1,14 @@
 import { parentPort } from 'node:worker_threads';
-import { initializeTextGraph } from '@drawmotive/textgraph/node';
+import * as textGraph from '@drawmotive/textgraph/node';
 
 // The host sends one request at a time. Only this thread owns the native VM.
 let sdk;
-parentPort.on('message', async ({ source }) => {
+parentPort.on('message', async ({ source, documentDirectory }) => {
   try {
-    sdk ??= initializeTextGraph();
-    const result = await (await sdk).renderPng(source, { maxWidth: 2048 });
+    sdk ??= textGraph.initializeTextGraph();
+    // The pinned registry SDK predates local PNG support.
+    const resolveImage = textGraph.createLocalPngResolver?.(documentDirectory);
+    const result = await (await sdk).renderPng(source, { maxWidth: 2048, resolveImage });
     if (!result.success) {
       parentPort.postMessage({ result });
       return;
