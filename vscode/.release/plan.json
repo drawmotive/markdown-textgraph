@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
-  "releaseVersion": "0.3.5",
+  "releaseVersion": "0.3.6",
   "channel": "stable",
   "name": "textgraph-markdown",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "dependencies": {
-    "@drawmotive/textgraph": "0.3.5"
+    "@drawmotive/textgraph": "0.3.6"
   },
   "native": false,
   "publishable": true
