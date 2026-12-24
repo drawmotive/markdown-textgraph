@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- Render TextGraph fences with SDK 0.3.7, which reduces the work needed to lay out groups and route connections.
+
 ## 0.3.5
 
 - Use the public TextGraph SDK 0.3.5.

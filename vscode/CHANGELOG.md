@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- Markdown Preview now uses TextGraph 0.3.7. When you edit a diagram, the layout engine reuses geometry within each render and skips obstacles outside the paths it checks.
+
 ## 0.3.5
 
 - Bundle the TextGraph SDK 0.3.5 for local Markdown Preview rendering and diagnostics.
